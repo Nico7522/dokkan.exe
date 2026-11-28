@@ -3,7 +3,14 @@
 Fait tourner la version **Android ARM64** de *Dragon Ball Z Dokkan Battle* (6.7.0) sur **Windows x86-64**, jusqu'à l'écran titre, **hors ligne**.
 Runs the **Android ARM64** build of *Dragon Ball Z Dokkan Battle* (6.7.0) on **Windows x86-64**, up to the title screen, **offline**.
 
-![Title screen](title_screen.png)
+## Démo / Demo
+
+<p align="center">
+  <img src="dokkanexe.png" alt="dokkan_loader.exe running the title screen on Windows" width="400">
+</p>
+
+*`dokkan_loader.exe` sur Windows : l'écran titre du jeu Android, rendu par le code ARM64 original émulé.*
+*`dokkan_loader.exe` on Windows: the Android game's title screen, rendered by the original emulated ARM64 code.*
 
 - [Français](#français)
 - [English](#english)
