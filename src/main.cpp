@@ -1,5 +1,8 @@
 // dokkan_loader: runs the Android build of libcocos2dcpp.so on Windows by
 // emulating its AArch64 code and replacing the Android system libraries.
+#include <windows.h>
+
+#include <filesystem>
 #include <string>
 #include <vector>
 
@@ -15,6 +18,22 @@ void load();
 void screenshot(const char* path, int w, int h);
 }
 
+// The default paths are relative to the Code folder. When the .exe is started by
+// double-click its working directory is build\Release: walk up from the .exe
+// until a folder whose parent holds extrait_depuis_xapk, and work from there.
+static void enter_project_dir() {
+  namespace fs = std::filesystem;
+  wchar_t buf[MAX_PATH];
+  GetModuleFileNameW(nullptr, buf, MAX_PATH);
+  for (fs::path p = fs::path(buf).parent_path(); !p.empty() && p != p.root_path(); p = p.parent_path()) {
+    std::error_code ec;
+    if (fs::is_directory(p.parent_path() / "extrait_depuis_xapk", ec)) {
+      fs::current_path(p, ec);
+      return;
+    }
+  }
+}
+
 static u64 native(const char* name) {
   u64 a = elf::find_export(name);
   if (!a) rt::fatal("native method %s not found", name);
@@ -22,6 +41,7 @@ static u64 native(const char* name) {
 }
 
 int main(int argc, char** argv) {
+  enter_project_dir();
   std::string so = "../extrait_depuis_xapk/config.arm64_v8a/lib/arm64-v8a/libcocos2dcpp.so";
   std::string assets = "../extrait_depuis_xapk/com.bandainamcogames.dbzdokkanww/assets";
   std::string sandbox = "sandbox";

@@ -207,12 +207,15 @@ void log(const char* fmt, ...) {
 }
 
 void fatal(const char* fmt, ...) {
+  char msg[1024];
   va_list ap;
   va_start(ap, fmt);
-  fputs("[FATAL] ", stderr);
-  vlog(fmt, ap);
+  vsnprintf(msg, sizeof msg, fmt, ap);
   va_end(ap);
+  log("[FATAL] %s", msg);
   dump_stats();
+  // Visible even when started by double-click (the console closes with the process).
+  MessageBoxA(nullptr, msg, "dokkan_loader - fatal error", MB_OK | MB_ICONERROR);
   ExitProcess(1);
 }
 
