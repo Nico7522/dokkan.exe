@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "heap.h"
+#include "platform.h"
 
 namespace rt {
 namespace {
@@ -49,12 +50,14 @@ thread_local u64 t_slice_start = 0;
 u64 g_slice_ms = 3;
 
 LONG WINAPI host_crash(EXCEPTION_POINTERS* e) {
-  fprintf(stderr, "[HOST CRASH t%d] exception 0x%08lx at %p (access 0x%llx) while in import %s called from %s\n",
-          t_cur ? t_cur->tid : 0, e->ExceptionRecord->ExceptionCode, e->ExceptionRecord->ExceptionAddress,
-          e->ExceptionRecord->NumberParameters > 1 ? (unsigned long long)e->ExceptionRecord->ExceptionInformation[1] : 0ull,
-          t_cur_stub ? t_cur_stub : "?", sym(t_cur_lr).c_str());
-  fflush(stderr);
+  char msg[512];
+  snprintf(msg, sizeof msg, "[HOST CRASH t%d] exception 0x%08lx at %p (access 0x%llx) while in import %s called from %s",
+           t_cur ? t_cur->tid : 0, e->ExceptionRecord->ExceptionCode, e->ExceptionRecord->ExceptionAddress,
+           e->ExceptionRecord->NumberParameters > 1 ? (unsigned long long)e->ExceptionRecord->ExceptionInformation[1] : 0ull,
+           t_cur_stub ? t_cur_stub : "?", sym(t_cur_lr).c_str());
+  log("%s", msg);
   if (t_cur && t_cur->uc) backtrace(t_cur->uc);
+  MessageBoxA(nullptr, msg, "dokkan_loader - crash (details in dokkan.log)", MB_OK | MB_ICONERROR);
   return EXCEPTION_CONTINUE_SEARCH;
 }
 std::unordered_map<u64, GThread*> g_threads;  // pthread_t (= tls) -> thread
@@ -72,11 +75,19 @@ std::unordered_map<std::string, Handler>& registry() {
 }
 
 std::mutex g_log_mtx;
+FILE* g_log_file = nullptr;  // dokkan.log next to the project, survives a closed console
 void vlog(const char* fmt, va_list ap) {
   std::lock_guard<std::mutex> l(g_log_mtx);
-  vfprintf(stderr, fmt, ap);
+  char buf[4096];
+  vsnprintf(buf, sizeof buf, fmt, ap);
+  fputs(buf, stderr);
   fputc('\n', stderr);
   fflush(stderr);
+  if (g_log_file) {
+    fputs(buf, g_log_file);
+    fputc('\n', g_log_file);
+    fflush(g_log_file);
+  }
 }
 
 void hook_intr(uc_engine* uc, u32 intno, void*) {
@@ -94,6 +105,7 @@ void hook_intr(uc_engine* uc, u32 intno, void*) {
   Handler h = s.h;
   // Cooperative scheduling: switch threads at import calls once the slice is used up.
   if (GetTickCount64() - t_slice_start >= g_slice_ms) yield();
+  platform::pump();  // keep the window responsive during long frames (main thread only)
   Ctx c{uc, s.name.c_str(), s.user};
   t_cur_stub = c.name;
   t_cur_lr = c.lr();
@@ -229,6 +241,7 @@ bool trace() { return g_trace; }
 
 void init() {
   g_trace = getenv("DOKKAN_TRACE") != nullptr;
+  g_log_file = fopen("dokkan.log", "w");
   SetUnhandledExceptionFilter(host_crash);
   g_arena = VirtualAlloc(reinterpret_cast<void*>(ARENA_BASE), ARENA_SIZE, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
   if (g_arena != reinterpret_cast<void*>(ARENA_BASE))

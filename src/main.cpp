@@ -157,7 +157,9 @@ int main(int argc, char** argv) {
           break;
       }
     }
+    ULONGLONG t0 = GetTickCount64();
     rt::call(render, {env, renderer});
+    if (GetTickCount64() - t0 > 1000) rt::log("[frame] frame %d took %llu ms", frame, GetTickCount64() - t0);
     for (auto& [f, path] : shots)
       if (f == frame) gles::screenshot(path.c_str(), fw, fh);
     rt::gil_release();  // let the game's worker threads run during vsync

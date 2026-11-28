@@ -1,5 +1,7 @@
 #include "platform.h"
 
+#include <windows.h>
+
 #include <GLFW/glfw3.h>
 
 #include "runtime.h"
@@ -7,6 +9,7 @@
 namespace platform {
 namespace {
 GLFWwindow* g_win = nullptr;
+DWORD g_owner = 0;  // thread that owns the window
 std::vector<Input> g_events;
 bool g_down = false;
 
@@ -29,6 +32,7 @@ void init(int width, int height, const char* title) {
   g_win = glfwCreateWindow(width, height, title, nullptr, nullptr);
   if (!g_win) rt::fatal("cannot create an OpenGL 3.0 window");
   glfwMakeContextCurrent(g_win);
+  g_owner = GetCurrentThreadId();
   glfwSwapInterval(1);
 
   glfwSetMouseButtonCallback(g_win, [](GLFWwindow* w, int button, int action, int) {
@@ -58,6 +62,15 @@ std::vector<Input> poll() {
   std::vector<Input> out;
   out.swap(g_events);
   return out;
+}
+
+void pump() {
+  static ULONGLONG last = 0;
+  if (!g_win || GetCurrentThreadId() != g_owner) return;
+  ULONGLONG now = GetTickCount64();
+  if (now - last < 50) return;
+  last = now;
+  glfwPollEvents();  // input callbacks just queue events for the next frame
 }
 
 void swap() { glfwSwapBuffers(g_win); }

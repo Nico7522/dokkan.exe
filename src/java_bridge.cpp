@@ -114,5 +114,7 @@ JAVA_METHOD(loadclass, "java/lang/ClassLoader", "loadClass", "(Ljava/lang/String
 
 // ---- Aktsk (developer) extensions ----
 JAVA_METHOD(country, "jp/aktsk/cocos2dx/extension/DeviceInfo", "getCountryCode", "()Ljava/lang/String;") { return jni::ret_obj(jni::new_string("US")); }
+JAVA_METHOD(notifok, "jp/aktsk/cocos2dx/extension/Permission", "isNotificationPermissionConfirmed", "()Z") { return jni::ret_int(1); }
+JAVA_METHOD(notifreq, "jp/aktsk/cocos2dx/extension/Permission", "requestNotificationPermission", "()V") { return {}; }
 JAVA_METHOD(appver, "jp/aktsk/cocos2dx/extension/DeviceInfo", "getAppVersionName", "()Ljava/lang/String;") { return jni::ret_obj(jni::new_string("6.7.0")); }
 JAVA_METHOD(hasid, "jp/aktsk/cocos2dx/extension/Identifier", "hasIdentifier", "(Ljava/lang/String;)Z") { return jni::ret_int(0); }
