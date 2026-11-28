@@ -68,6 +68,7 @@ u64 alloc(u64 size) {
       it->second.pop_back();
     }
   }
+  if (u && hdr(u)->magic != MAGIC_FREE) rt::log("[heap] free-list block 0x%llx was modified while free (magic %08x)", u, hdr(u)->magic);
   if (!u) u = bump(cap);
   Hdr* h = hdr(u);
   h->cap = cap;
@@ -102,7 +103,7 @@ void release(u64 p) {
     return;
   }
   if (h->magic != MAGIC) {
-    rt::log("[heap] bad free 0x%llx (magic %08x)", p, h->magic);
+    rt::log("[heap] %s 0x%llx (magic %08x)", h->magic == MAGIC_FREE ? "DOUBLE FREE" : "bad free", p, h->magic);
     return;
   }
   h->magic = MAGIC_FREE;

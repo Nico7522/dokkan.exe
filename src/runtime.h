@@ -1,10 +1,12 @@
 // Core emulation runtime: one memory arena shared 1:1 between host and guest
-// (a guest pointer is a valid host pointer), Unicorn AArch64 CPU, import stubs.
+// (a guest pointer is a valid host pointer), Unicorn AArch64 CPUs (one per guest
+// thread), import stubs, and a fair global lock so one guest thread runs at a time.
 #pragma once
 #include <cstdint>
 #include <cstring>
-#include <string>
+#include <functional>
 #include <initializer_list>
+#include <string>
 #include <unicorn/unicorn.h>
 
 using u8 = uint8_t;
@@ -19,14 +21,14 @@ using i64 = int64_t;
 namespace rt {
 
 constexpr u64 ARENA_BASE = 0x700000000000ull;
-constexpr u64 ARENA_SIZE = 0x50000000ull;  // 1.25 GB
+constexpr u64 ARENA_SIZE = 0x80000000ull;  // 2 GB
 constexpr u64 IMAGE_BASE = ARENA_BASE;
 constexpr u64 IMAGE_MAX = 0x08000000ull;
 constexpr u64 STUB_BASE = ARENA_BASE + 0x08000000ull;
 constexpr u64 STUB_SIZE = 0x00100000ull;
 constexpr u64 DATA_BASE = ARENA_BASE + 0x08100000ull;
 constexpr u64 DATA_SIZE = 0x00F00000ull;
-constexpr u64 STACK_BASE = ARENA_BASE + 0x09000000ull;
+constexpr u64 STACK_BASE = ARENA_BASE + 0x09000000ull;  // main thread stack
 constexpr u64 STACK_AREA = 0x04000000ull;
 constexpr u64 HEAP_BASE = ARENA_BASE + 0x0D000000ull;
 constexpr u64 HEAP_SIZE = ARENA_SIZE - 0x0D000000ull;
@@ -69,22 +71,40 @@ struct Reg { Reg(const char* name, Handler h); };
   static void n##_impl([[maybe_unused]] rt::Ctx& c)
 
 void init();
-uc_engine* engine();
 bool has_handler(const std::string& name);
 u64 stub_for(const std::string& name);                       // trampoline for an import
 u64 stub_with(const std::string& name, Handler h, u64 user);  // trampoline with user data
 u64 data_alloc(u64 size, u64 align = 16);                     // permanent zeroed guest memory
 u64 data_str(const std::string& s);
-u64 call(u64 fn, std::initializer_list<u64> args);            // run a guest function
+// Run a guest function on the current thread (integer args in x0.., float args in s0..).
+u64 call(u64 fn, std::initializer_list<u64> args, std::initializer_list<float> fargs = {});
 void set_image(u64 base, u64 size);
 std::string sym(u64 addr);
-u64 tls();          // current thread TLS block (TPIDR_EL0)
-u64 errno_addr();
-void set_errno(int e);
+void backtrace(uc_engine* uc);  // logs the guest call stack (frame-pointer chain)
 void log(const char* fmt, ...);
 [[noreturn]] void fatal(const char* fmt, ...);
 [[noreturn]] void quit(int code);
 void dump_stats();
 bool trace();
+
+// ---- guest threads ----
+u64 tls();  // current thread TLS block (TPIDR_EL0), also used as pthread_t
+u64 errno_addr();
+void set_errno(int e);
+int tid();
+u64 spawn(u64 start, u64 arg, u64 stack_size);   // new guest thread, returns its pthread_t
+bool thread_finished(u64 thr, u64* retval);
+u64 key_get(u32 key);
+void key_set(u32 key, u64 value);
+// Wait (releasing the global lock) until pred() is true; false on timeout.
+bool block_until(const std::function<bool()>& pred, i64 timeout_ms = -1);
+void notify();  // guest state changed: blocked threads re-check their condition
+void yield();
+void sleep_ms(i64 ms);
+// Insert a call to `h` at the entry of a guest function: the first instruction
+// (must be position independent) is moved into a trampoline in the stub area.
+void hook_function(u64 guest_addr, const std::string& name, Handler h);
+void gil_release();  // around long host-side waits (vsync...)
+void gil_acquire();
 
 }  // namespace rt

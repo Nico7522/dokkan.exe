@@ -39,6 +39,8 @@ std::string get_string(u64 h);
 u64 new_object(const std::string& cls);
 u64 find_class(const std::string& name);
 u64 new_byte_array(const void* data, u64 len);
+u64 new_int_array(const i32* data, u64 count);
+u64 new_float_array(const float* data, u64 count);
 u64 new_object_array(const std::string& elem_cls, const std::vector<u64>& elems);
 std::string class_of(u64 h);
 u64 registered_native(const std::string& cls, const std::string& name);
@@ -47,3 +49,7 @@ inline JRet ret_int(i64 v) { return JRet{(u64)v, 0}; }
 inline JRet ret_float(double v) { return JRet{0, v}; }
 
 }  // namespace jni
+
+namespace bridge {
+void set_activity(u64 activity, u64 asset_manager);
+}

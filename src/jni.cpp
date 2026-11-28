@@ -170,6 +170,8 @@ JRet invoke(JCall& j, bool is_static) {
   auto& r = registry();
   auto it = r.find(j.cls + "." + j.name + j.sig);
   if (it == r.end()) it = r.find(j.cls + "." + j.name);
+  if (it == r.end()) it = r.find("*." + j.name + j.sig);  // any class
+  if (it == r.end()) it = r.find("*." + j.name);
   if (it != r.end()) {
     if (rt::trace()) rt::log("[java] %s.%s%s", j.cls.c_str(), j.name.c_str(), j.sig.c_str());
     return it->second(j);
@@ -450,6 +452,18 @@ u64 find_class(const std::string& name) {
 u64 new_byte_array(const void* data, u64 len) {
   u64 h = new_prim_array(2, len);
   std::memcpy(ptr(get(h)->data), data, len);
+  return h;
+}
+
+u64 new_int_array(const i32* data, u64 count) {
+  u64 h = new_prim_array(5, count);
+  std::memcpy(ptr(get(h)->data), data, count * 4);
+  return h;
+}
+
+u64 new_float_array(const float* data, u64 count) {
+  u64 h = new_prim_array(7, count);
+  std::memcpy(ptr(get(h)->data), data, count * 4);
   return h;
 }
 

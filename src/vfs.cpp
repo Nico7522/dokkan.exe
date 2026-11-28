@@ -28,6 +28,16 @@ void init(const std::string& sandbox, const std::string& assets) {
   fs::create_directories(g_sandbox + "/sdcard/Android/data/" + pkg + "/files");
   fs::create_directories(g_sandbox + "/sdcard/Android/data/" + pkg + "/cache");
   fs::create_directories(g_sandbox + "/sdcard/Android/obb/" + pkg);
+  // The game expects its master database where the asset downloader would put it;
+  // seed it from the copy shipped inside the APK.
+  std::string db_dir = g_sandbox + "/data/files/assets/sqlite/current/en";
+  fs::create_directories(db_dir);
+  fs::create_directories(g_sandbox + "/data/files/backup");
+  std::error_code ec;
+  if (!fs::exists(db_dir + "/database.db") && fs::exists(g_assets + "/database.db")) {
+    fs::copy_file(g_assets + "/database.db", db_dir + "/database.db", ec);
+    rt::log("[vfs] seeded database.db from the APK assets%s", ec ? " (FAILED)" : "");
+  }
   rt::log("[vfs] sandbox=%s", g_sandbox.c_str());
   rt::log("[vfs] assets=%s", g_assets.c_str());
 }

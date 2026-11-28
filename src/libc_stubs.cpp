@@ -184,9 +184,6 @@ bool ctype_ok(i64 v) { return v >= 0 && v <= 255; }
 // Process-wide pseudo random generator with bionic's RAND_MAX.
 std::mt19937 g_rng(12345);
 
-// pthread keys (single guest thread for now)
-std::unordered_map<u32, u64> g_tls_values;
-u32 g_next_key = 1;
 
 std::unordered_set<u64> g_mmaps;
 
@@ -210,11 +207,7 @@ u64 data_symbol(const std::string& n) {
   if (n == "stderr") return var(g_sF + 2 * FILE_SIZE);
   if (n == "__stack_chk_guard") return var(rd<u64>(rt::tls() + 0x28));
   if (n == "timezone") return var(0);
-  if (n.rfind("SL_IID_", 0) == 0) {  // const SLInterfaceID: pointer to a 16-byte id
-    u64 id = rt::data_alloc(16);
-    for (size_t i = 0; i < 16; i++) wr<u8>(id + i, (u8)(n[(i + 7) % n.size()] ^ (i * 37)));
-    return var(id);
-  }
+  if (n.rfind("SL_IID_", 0) == 0) return var(sles::interface_id(n));  // const SLInterfaceID
   return 0;
 }
 
@@ -524,7 +517,8 @@ STUB(fopen) {
   std::string hp = vfs::host_path(c.s(0));
   FILE* f = fopen(hp.c_str(), fix_mode(c.s(1)).c_str());
   if (!f) host_errno();
-  if (rt::trace() || !f) rt::log("[fs] fopen(%s, %s) -> %s", c.s(0), c.s(1), f ? "ok" : "FAIL");
+  static std::unordered_set<std::string> failed;
+  if (rt::trace() || (!f && failed.insert(c.s(0)).second)) rt::log("[fs] fopen(%s, %s) -> %s", c.s(0), c.s(1), f ? "ok" : "FAIL");
   c.ret(wrap_file(f));
 }
 STUB(fdopen) { c.ret(wrap_file(_fdopen(c.i(0), fix_mode(c.s(1)).c_str()))); }
@@ -576,17 +570,35 @@ STUB(popen) { c.ret(0); }
 STUB(pclose) { c.reti(-1); }
 
 // ======================= file descriptors =======================
+static bool first_failure(const std::string& p) {
+  static std::unordered_set<std::string> seen;
+  return seen.insert(p).second;
+}
 static int do_open(const char* path, int flags, int mode) {
+  std::string gp = path ? path : "";
+  if (gp == "/dev/urandom" || gp == "/dev/random") {
+    std::string hp = vfs::host_path("/dev/urandom");
+    if (!std::filesystem::exists(hp)) {  // a big file of random bytes stands in for the device
+      std::filesystem::create_directories(std::filesystem::path(hp).parent_path());
+      FILE* f = fopen(hp.c_str(), "wb");
+      std::vector<u8> b(1 << 20);
+      for (auto& x : b) x = (u8)g_rng();
+      fwrite(b.data(), 1, b.size(), f);
+      fclose(f);
+    }
+    return _open(hp.c_str(), _O_RDONLY | _O_BINARY);
+  }
   std::string hp = vfs::host_path(path);
-  if (flags & 0x4000) {  // O_DIRECTORY
-    if (std::filesystem::is_directory(hp)) return _open("NUL", _O_RDONLY);
-    rt::set_errno(E_NOTDIR);
+  std::error_code ec;
+  if (std::filesystem::is_directory(hp, ec)) return _open("NUL", _O_RDONLY);  // fsync on a directory
+  if (flags & 0x4000) {  // O_DIRECTORY on something that is not one
+    rt::set_errno(std::filesystem::exists(hp, ec) ? E_NOTDIR : E_NOENT);
     return -1;
   }
   int fd = _open(hp.c_str(), conv_oflags(flags), _S_IREAD | _S_IWRITE);
   (void)mode;
   if (fd < 0) host_errno();
-  if (rt::trace() || fd < 0) rt::log("[fs] open(%s, 0x%x) -> %d", path, flags, fd);
+  if (rt::trace() || (fd < 0 && first_failure(gp))) rt::log("[fs] open(%s, 0x%x) -> %d", path, flags, fd);
   return fd;
 }
 STUB(open) { c.reti(do_open(c.s(0), c.i(1), c.i(2))); }
@@ -724,11 +736,6 @@ STUB(time) {
 }
 STUB(clock) { c.reti(qpc_ns() / 1000); }
 STUB(difftime) { c.retd((double)((i64)c.x(0) - (i64)c.x(1))); }
-STUB(nanosleep) {
-  i64 ms = rd<i64>(c.x(0)) * 1000 + rd<i64>(c.x(0) + 8) / 1000000;
-  Sleep((DWORD)std::max<i64>(ms, 0));
-  c.ret(0);
-}
 STUB(sleep) { Sleep((DWORD)c.x(0) * 1000); c.ret(0); }
 STUB(localtime_r) {
   __time64_t t = rd<i64>(c.x(0));
@@ -774,12 +781,15 @@ STUB(strftime_l) { do_strftime(c); }
 
 // ======================= process / system =======================
 STUB(getpid) { c.ret(4242); }
-STUB(gettid) { c.ret(4242); }
 STUB(geteuid) { c.ret(10123); }
 STUB(getenv) { c.ret(0); }
 STUB(exit) { rt::quit(c.i(0)); }
 STUB(_exit) { rt::quit(c.i(0)); }
-STUB(abort) { rt::fatal("guest called abort() from %s", rt::sym(c.lr()).c_str()); }
+STUB(abort) {
+  rt::log("guest called abort()");
+  rt::backtrace(c.uc);
+  rt::fatal("abort");
+}
 STUB(__stack_chk_fail) { rt::fatal("stack smashing detected in %s", rt::sym(c.lr()).c_str()); }
 STUB(android_set_abort_message) { rt::log("[abort message] %s", c.s(0)); }
 STUB(__cxa_atexit) { c.ret(0); }
@@ -826,27 +836,6 @@ STUB(inotify_add_watch) { rt::set_errno(E_NOSYS); c.reti(-1); }
 STUB(getentropy) {
   for (u64 i = 0; i < c.x(1); i++) wr<u8>(c.x(0) + i, (u8)g_rng());
   c.ret(0);
-}
-STUB(syscall) {
-  i64 nr = (i64)c.x(0);
-  switch (nr) {
-    case 178: c.ret(4242); break;  // gettid
-    case 278:                      // getrandom(buf, len, flags)
-      for (u64 i = 0; i < c.x(2); i++) wr<u8>(c.x(1) + i, (u8)g_rng());
-      c.ret(c.x(2));
-      break;
-    case 98: {  // futex(uaddr, op, val, ...)
-      int op = c.i(2) & 0x7F;
-      if (op == 1 || op == 10) { c.ret(0); break; }  // WAKE / WAKE_BITSET
-      rt::set_errno(E_AGAIN);
-      c.reti(-1);
-      break;
-    }
-    default:
-      rt::log("[syscall] unhandled syscall %lld", nr);
-      rt::set_errno(E_NOSYS);
-      c.reti(-1);
-  }
 }
 
 // ---- sorting (comparator is guest code) ----
@@ -924,40 +913,6 @@ STUB(dl_iterate_phdr) {
   c.ret(rt::call(c.x(0), {info, 64, c.x(1)}));
 }
 
-// ======================= pthreads (single guest thread for now) =======================
-STUB(pthread_self) { c.ret(rt::tls()); }
-STUB(pthread_equal) { c.ret(c.x(0) == c.x(1)); }
-STUB(pthread_once) {
-  u64 once = c.x(0);
-  if (rd<i32>(once) == 0) {
-    wr<i32>(once, 1);
-    rt::call(c.x(1), {});
-    wr<i32>(once, 2);
-  }
-  c.ret(0);
-}
-STUB(pthread_key_create) { wr<u32>(c.x(0), g_next_key++); c.ret(0); }
-STUB(pthread_key_delete) { g_tls_values.erase((u32)c.x(0)); c.ret(0); }
-STUB(pthread_getspecific) {
-  auto it = g_tls_values.find((u32)c.x(0));
-  c.ret(it == g_tls_values.end() ? 0 : it->second);
-}
-STUB(pthread_setspecific) { g_tls_values[(u32)c.x(0)] = c.x(1); c.ret(0); }
-STUB(pthread_create) {
-  rt::log("[thread] pthread_create(start=%s, arg=0x%llx) refused for now", rt::sym(c.x(2)).c_str(), c.x(3));
-  c.ret(E_AGAIN);
-}
-#define OK0(n) STUB(n) { c.ret(0); }
-OK0(pthread_detach) OK0(pthread_join) OK0(pthread_setname_np)
-OK0(pthread_attr_init) OK0(pthread_attr_destroy) OK0(pthread_attr_setstacksize)
-OK0(pthread_attr_setschedpolicy) OK0(pthread_attr_setschedparam)
-OK0(pthread_mutex_init) OK0(pthread_mutex_destroy) OK0(pthread_mutex_lock) OK0(pthread_mutex_unlock) OK0(pthread_mutex_trylock)
-OK0(pthread_mutexattr_init) OK0(pthread_mutexattr_destroy) OK0(pthread_mutexattr_settype)
-OK0(pthread_cond_init) OK0(pthread_cond_destroy) OK0(pthread_cond_signal) OK0(pthread_cond_broadcast) OK0(pthread_cond_wait)
-OK0(pthread_condattr_init) OK0(pthread_condattr_destroy) OK0(pthread_condattr_setclock)
-OK0(pthread_rwlock_init) OK0(pthread_rwlock_destroy) OK0(pthread_rwlock_rdlock) OK0(pthread_rwlock_wrlock) OK0(pthread_rwlock_unlock)
-STUB(pthread_cond_timedwait) { c.ret(E_TIMEDOUT); }
-STUB(pthread_getschedparam) { wr<i32>(c.x(1), 0); wr<i32>(c.x(2), 0); c.ret(0); }
 
 // ======================= network: always offline =======================
 STUB(socket) { rt::set_errno(E_ACCES); c.reti(-1); }
@@ -973,7 +928,6 @@ STUB(freeaddrinfo) {}
 STUB(inet_pton) { c.ret(0); }
 STUB(inet_ntop) { c.ret(0); }
 STUB(if_nametoindex) { c.ret(0); }
-STUB(poll) { if (c.i(2) > 0) Sleep((DWORD)c.i(2)); c.ret(0); }
 
 // ======================= weak hooks that must exist =======================
 STUB(__gcov_dump) {}

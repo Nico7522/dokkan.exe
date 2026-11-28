@@ -69,7 +69,8 @@ STUB(AAssetManager_fromJava) {
 STUB(AAssetManager_open) {
   std::string hp = vfs::asset_path(c.s(1));
   FILE* f = fopen(hp.c_str(), "rb");
-  if (rt::trace() || !f) rt::log("[asset] open(%s) -> %s", c.s(1), f ? "ok" : "missing");
+  static std::unordered_map<std::string, int> missing;
+  if (rt::trace() || (!f && missing[c.s(1)]++ == 0)) rt::log("[asset] open(%s) -> %s", c.s(1), f ? "ok" : "missing");
   if (!f) { c.ret(0); return; }
   _fseeki64(f, 0, SEEK_END);
   i64 len = _ftelli64(f);
@@ -97,9 +98,14 @@ STUB(AAsset_close) {
   heap::release(c.x(0));
 }
 STUB(AAsset_openFileDescriptor64) {
-  // Assets are plain files here, so the "descriptor" covers the whole file.
-  rt::log("[asset] openFileDescriptor64 is not supported yet");
-  c.reti(-1);
+  // Assets are plain files here, so the descriptor covers the whole file (start 0).
+  auto it = g_assets.find(c.x(0));
+  if (it == g_assets.end()) { c.reti(-1); return; }
+  int fd = _dup(_fileno(it->second.f));
+  _lseeki64(fd, 0, SEEK_SET);
+  wr<i64>(c.x(1), 0);
+  wr<i64>(c.x(2), it->second.len);
+  c.reti(fd);
 }
 STUB(AAssetManager_openDir) {
   std::string hp = vfs::asset_path(c.s(1));
