@@ -1,0 +1,2 @@
+// Icon of the .exe. Named GLFW_ICON so GLFW also uses it for the window and taskbar.
+GLFW_ICON ICON "app.ico"

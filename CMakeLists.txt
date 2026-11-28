@@ -44,6 +44,7 @@ add_executable(dokkan_loader
   src/gles.cpp
   src/threads.cpp
   src/sles.cpp
+  res/app.rc
 )
 target_link_libraries(dokkan_loader PRIVATE unicorn glfw opengl32 winmm)
 target_compile_definitions(dokkan_loader PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX WIN32_LEAN_AND_MEAN)
