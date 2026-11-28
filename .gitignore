@@ -2,3 +2,5 @@ build/
 sandbox/
 *.log
 shots/
+files/
+assets/

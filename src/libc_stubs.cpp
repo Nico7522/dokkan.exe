@@ -514,7 +514,10 @@ STUB(sscanf) { RegArgs a(c, 2); c.reti(gscan(c.s(0), c.s(1), a)); }
 STUB(vsscanf) { VaArgs a(c.x(2)); c.reti(gscan(c.s(0), c.s(1), a)); }
 
 STUB(fopen) {
-  std::string hp = vfs::host_path(c.s(0));
+  std::string mode = c.s(1);
+  bool writes = mode.find_first_of("wa+") != std::string::npos;
+  std::string hp = !writes ? vfs::host_path(c.s(0))
+                           : vfs::host_path_write(c.s(0), mode.find('w') == std::string::npos);
   FILE* f = fopen(hp.c_str(), fix_mode(c.s(1)).c_str());
   if (!f) host_errno();
   static std::unordered_set<std::string> failed;
@@ -591,6 +594,8 @@ static int do_open(const char* path, int flags, int mode) {
   std::string hp = vfs::host_path(path);
   std::error_code ec;
   if (std::filesystem::is_directory(hp, ec)) return _open("NUL", _O_RDONLY);  // fsync on a directory
+  if ((flags & 3) != 0 || (flags & 0x40))  // write access or O_CREAT: sandbox layer
+    hp = vfs::host_path_write(path, !(flags & 0x200));
   if (flags & 0x4000) {  // O_DIRECTORY on something that is not one
     rt::set_errno(std::filesystem::exists(hp, ec) ? E_NOTDIR : E_NOENT);
     return -1;
@@ -624,15 +629,30 @@ STUB(access) {
   c.reti(r);
 }
 STUB(mkdir) {
-  int r = _mkdir(vfs::host_path(c.s(0)).c_str());
+  std::error_code ec;
+  if (std::filesystem::is_directory(vfs::host_path(c.s(0)), ec)) { rt::set_errno(E_EXIST); c.reti(-1); return; }
+  int r = _mkdir(vfs::host_path_write(c.s(0), false).c_str());
   if (r) host_errno();
   c.reti(r);
 }
-STUB(rmdir) { c.reti(_rmdir(vfs::host_path(c.s(0)).c_str())); }
-STUB(unlink) { int r = _unlink(vfs::host_path(c.s(0)).c_str()); if (r) host_errno(); c.reti(r); }
-STUB(remove) { int r = ::remove(vfs::host_path(c.s(0)).c_str()); if (r) host_errno(); c.reti(r); }
+// Deleting something that only exists in the read-only device layer: report success.
+static int delete_path(const char* p, bool dir) {
+  std::string up = vfs::host_path_write(p, false);
+  std::error_code ec;
+  if (!std::filesystem::exists(up, ec)) {
+    if (std::filesystem::exists(vfs::host_path(p), ec)) return 0;
+    rt::set_errno(E_NOENT);
+    return -1;
+  }
+  int r = dir ? _rmdir(up.c_str()) : ::remove(up.c_str());
+  if (r) host_errno();
+  return r;
+}
+STUB(rmdir) { c.reti(delete_path(c.s(0), true)); }
+STUB(unlink) { c.reti(delete_path(c.s(0), false)); }
+STUB(remove) { c.reti(delete_path(c.s(0), std::filesystem::is_directory(vfs::host_path(c.s(0))))); }
 STUB(rename) {
-  std::string a = vfs::host_path(c.s(0)), b = vfs::host_path(c.s(1));
+  std::string a = vfs::host_path_write(c.s(0), true), b = vfs::host_path_write(c.s(1), false);
   MoveFileExA(a.c_str(), b.c_str(), MOVEFILE_REPLACE_EXISTING);
   c.ret(0);
 }
@@ -675,14 +695,13 @@ struct GDir {
 std::unordered_map<u64, GDir> g_dirs;
 }  // namespace
 STUB(opendir) {
-  std::string hp = vfs::host_path(c.s(0));
-  std::error_code ec;
-  if (!std::filesystem::is_directory(hp, ec)) { rt::set_errno(E_NOENT); c.ret(0); return; }
+  bool exists = false;
+  auto names = vfs::list_dir(c.s(0), exists);
+  if (!exists) { rt::set_errno(E_NOENT); c.ret(0); return; }
   GDir d;
   d.entries.push_back({".", 4});
   d.entries.push_back({"..", 4});
-  for (auto& e : std::filesystem::directory_iterator(hp, ec))
-    d.entries.push_back({e.path().filename().string(), (u8)(e.is_directory() ? 4 : 8)});
+  for (auto& [n, is_dir] : names) d.entries.push_back({n, (u8)(is_dir ? 4 : 8)});
   u64 h = heap::alloc(0x200);  // DIR* that also holds the dirent buffer
   g_dirs[h] = std::move(d);
   c.ret(h);

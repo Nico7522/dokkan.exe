@@ -25,11 +25,19 @@ int main(int argc, char** argv) {
   std::string so = "../extrait_depuis_xapk/config.arm64_v8a/lib/arm64-v8a/libcocos2dcpp.so";
   std::string assets = "../extrait_depuis_xapk/com.bandainamcogames.dbzdokkanww/assets";
   std::string sandbox = "sandbox";
+  std::string files = "files";  // copy of a device's /data/data/<pkg>/files (optional, read-only)
   int win_w = 540, win_h = 960;
   int max_frames = -1;
   std::vector<std::pair<int, std::string>> shots;  // --screenshot <frame> <file.bmp>
+  struct Tap { int frame; float x, y; };
+  std::vector<Tap> taps;                            // --tap <frame> <x> <y> (window pixels)
   for (int i = 1; i + 1 < argc; i += 2) {
     std::string k = argv[i];
+    if (k == "--tap" && i + 3 < argc) {
+      taps.push_back({std::stoi(argv[i + 1]), std::stof(argv[i + 2]), std::stof(argv[i + 3])});
+      i += 2;
+      continue;
+    }
     if (k == "--screenshot" && i + 2 < argc) {
       shots.push_back({std::stoi(argv[i + 1]), argv[i + 2]});
       i++;
@@ -38,12 +46,13 @@ int main(int argc, char** argv) {
     if (k == "--so") so = argv[i + 1];
     else if (k == "--assets") assets = argv[i + 1];
     else if (k == "--sandbox") sandbox = argv[i + 1];
+    else if (k == "--files") files = argv[i + 1];
     else if (k == "--frames") max_frames = std::stoi(argv[i + 1]);
     else if (k == "--height") { win_h = std::stoi(argv[i + 1]); win_w = win_h * 9 / 16; }
   }
 
   rt::init();
-  vfs::init(sandbox, assets);
+  vfs::init(sandbox, assets, files);
   libc::init();
   jni::init();
   elf::load(so);
@@ -103,7 +112,13 @@ int main(int argc, char** argv) {
   u64 key = native("Java_org_cocos2dx_lib_Cocos2dxRenderer_nativeKeyEvent");
 
   for (int frame = 0; !platform::should_close() && frame != max_frames; frame++) {
-    for (const platform::Input& in : platform::poll()) {
+    std::vector<platform::Input> inputs = platform::poll();
+    for (const Tap& t : taps) {
+      float sx = (float)fw / win_w, sy = (float)fh / win_h;
+      if (t.frame == frame) inputs.push_back({platform::Input::DOWN, t.x * sx, t.y * sy});
+      if (t.frame + 4 == frame) inputs.push_back({platform::Input::UP, t.x * sx, t.y * sy});
+    }
+    for (const platform::Input& in : inputs) {
       switch (in.type) {
         case platform::Input::DOWN: rt::call(t_begin, {env, renderer, 0}, {in.x, in.y}); break;
         case platform::Input::UP: rt::call(t_end, {env, renderer, 0}, {in.x, in.y}); break;
